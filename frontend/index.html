@@ -1,0 +1,249 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Jules Video Splitter</title>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif; max-width: 900px; margin: auto; padding: 20px; background-color: #f4f7f9; color: #333; }
+        h1 { text-align: center; color: #2c3e50; }
+        #drop-zone { border: 2px dashed #007bff; border-radius: 10px; padding: 30px; text-align: center; cursor: pointer; background-color: #fff; transition: background-color 0.2s; }
+        #drop-zone.dragover { background-color: #e9f5ff; }
+        #file-input { display: none; }
+        #message { text-align: center; margin-top: 15px; min-height: 20px; font-weight: 500; }
+        .button-container { text-align: center; margin-top: 15px; }
+        button { padding: 10px 20px; border: none; border-radius: 5px; cursor: pointer; font-size: 16px; margin: 0 10px; transition: background-color 0.2s; }
+        #analyze-btn { background-color: #007bff; color: white; display: none; }
+        #split-btn { background-color: #28a745; color: white; display: none; }
+        button:disabled { background-color: #ccc; cursor: not-allowed; }
+        #video-container { margin-top: 20px; display: none; }
+        video { width: 100%; border-radius: 5px; background-color: #000; }
+        #timeline { position: relative; height: 25px; background-color: #ddd; margin-top: 5px; cursor: crosshair; border-radius: 5px; }
+        .marker { position: absolute; width: 3px; height: 100%; background-color: #dc3545; cursor: pointer; transform: translateX(-50%); }
+        .marker .delete-btn { position: absolute; top: -22px; left: 50%; transform: translateX(-50%); background-color: black; color: white; border: none; border-radius: 50%; width: 16px; height: 16px; text-align: center; line-height: 16px; font-size: 11px; cursor: pointer; display: none; z-index: 10; }
+        .marker:hover .delete-btn { display: block; }
+        #results-container { margin-top: 30px; }
+        .clip-item { display: flex; align-items: center; justify-content: space-between; padding: 10px; border: 1px solid #ddd; border-radius: 5px; margin-bottom: 10px; background-color: #fff; }
+        .clip-item video { width: 160px; height: 90px; }
+        .clip-info { font-weight: bold; }
+        .clip-actions a { text-decoration: none; padding: 8px 15px; background-color: #007bff; color: white; border-radius: 5px; }
+    </style>
+</head>
+<body>
+    <h1>Jules Video Splitter</h1>
+    <div id="drop-zone">Drag & Drop video file here, or click to select</div>
+    <input type="file" id="file-input" accept="video/*">
+    <div id="message"></div>
+    <div class="button-container">
+        <button id="analyze-btn">1. Analyze Video</button>
+        <button id="split-btn">2. Split Video</button>
+    </div>
+
+    <div id="video-container">
+        <video id="video-player" controls></video>
+        <div id="timeline" title="Click to add a marker"></div>
+    </div>
+
+    <div id="results-container"></div>
+
+    <script>
+        const dropZone = document.getElementById('drop-zone');
+        const fileInput = document.getElementById('file-input');
+        const messageDiv = document.getElementById('message');
+        const analyzeBtn = document.getElementById('analyze-btn');
+        const splitBtn = document.getElementById('split-btn');
+        const videoContainer = document.getElementById('video-container');
+        const videoPlayer = document.getElementById('video-player');
+        const timeline = document.getElementById('timeline');
+        const resultsContainer = document.getElementById('results-container');
+
+        let currentScenes = [];
+        let uploadedFilename = null;
+        const API_URL = 'http://localhost:5000';
+
+        // --- Event Listeners ---
+        dropZone.addEventListener('click', () => fileInput.click());
+        fileInput.addEventListener('change', () => {
+            if (fileInput.files.length > 0) uploadFile(fileInput.files[0]);
+        });
+
+        dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('dragover');
+            if (e.dataTransfer.files.length > 0) uploadFile(e.dataTransfer.files[0]);
+        });
+
+        analyzeBtn.addEventListener('click', analyzeVideo);
+        splitBtn.addEventListener('click', splitVideo);
+
+        timeline.addEventListener('click', (e) => {
+            if (e.target.classList.contains('marker') || e.target.classList.contains('delete-btn')) return;
+            if (!videoPlayer.duration) return;
+
+            const timelineRect = timeline.getBoundingClientRect();
+            const clickX = e.clientX - timelineRect.left;
+            const percentage = clickX / timelineRect.width;
+            const timeInSeconds = videoPlayer.duration * percentage;
+            addMarker(timeInSeconds);
+        });
+
+        // --- Core Functions ---
+        function uploadFile(file) {
+            const formData = new FormData();
+            formData.append('file', file);
+            messageDiv.textContent = `Uploading ${file.name}...`;
+            resetUI();
+
+            fetch(`${API_URL}/upload`, { method: 'POST', body: formData })
+                .then(handleResponse)
+                .then(data => {
+                    messageDiv.textContent = 'Upload successful! Ready to analyze.';
+                    uploadedFilename = data.filename;
+                    analyzeBtn.style.display = 'inline-block';
+                    videoContainer.style.display = 'block';
+                    videoPlayer.src = URL.createObjectURL(file);
+                })
+                .catch(handleError);
+        }
+
+        function analyzeVideo() {
+            if (!uploadedFilename) return handleError("No file uploaded.");
+            messageDiv.textContent = 'Analyzing video... Please wait.';
+            analyzeBtn.disabled = true;
+
+            fetch(`${API_URL}/analyze`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename: uploadedFilename })
+            })
+            .then(handleResponse)
+            .then(scenes => {
+                messageDiv.textContent = `Analysis complete! Found ${scenes.length} scenes. You can now add or remove markers.`;
+                currentScenes = scenes;
+                renderMarkers();
+                splitBtn.style.display = 'inline-block';
+            })
+            .catch(handleError)
+            .finally(() => { analyzeBtn.disabled = false; });
+        }
+
+        function splitVideo() {
+            if (!uploadedFilename || currentScenes.length === 0) return handleError("No markers to split.");
+
+            const finalTimestamps = currentScenes.map(s => s.start_time).sort((a, b) => a - b);
+            messageDiv.textContent = 'Splitting video... This may take a moment.';
+            splitBtn.disabled = true;
+
+            fetch(`${API_URL}/split`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ filename: uploadedFilename, timestamps: finalTimestamps })
+            })
+            .then(handleResponse)
+            .then(result => {
+                if (result.status === 'success') {
+                    messageDiv.textContent = `Successfully created ${result.count} clips.`;
+                    displayResults(result.clips);
+                } else {
+                    throw new Error(result.message || 'Splitting failed.');
+                }
+            })
+            .catch(handleError)
+            .finally(() => { splitBtn.disabled = false; });
+        }
+
+        function renderMarkers() {
+            timeline.innerHTML = '';
+            if (!videoPlayer.duration) return;
+            currentScenes.sort((a, b) => a.start_time - b.start_time);
+            currentScenes.forEach((scene, index) => {
+                const marker = document.createElement('div');
+                marker.className = 'marker';
+                marker.style.left = `${(scene.start_time / videoPlayer.duration) * 100}%`;
+                marker.title = `Marker at ${formatTime(scene.start_time)} - Click to jump`;
+                marker.addEventListener('click', (e) => { e.stopPropagation(); videoPlayer.currentTime = scene.start_time; });
+
+                const deleteBtn = document.createElement('div');
+                deleteBtn.className = 'delete-btn';
+                deleteBtn.innerHTML = '&times;';
+                deleteBtn.title = 'Delete marker';
+                deleteBtn.addEventListener('click', (e) => { e.stopPropagation(); deleteMarker(index); });
+
+                marker.appendChild(deleteBtn);
+                timeline.appendChild(marker);
+            });
+        }
+
+        function addMarker(timeInSeconds) {
+            if (currentScenes.some(scene => Math.abs(scene.start_time - timeInSeconds) < 0.5)) {
+                messageDiv.textContent = "New marker is too close to an existing one."; return;
+            }
+            currentScenes.push({ start_time: timeInSeconds });
+            messageDiv.textContent = `Added a new marker at ${formatTime(timeInSeconds)}.`;
+            renderMarkers();
+        }
+
+        function deleteMarker(indexToDelete) {
+            const deletedTime = formatTime(currentScenes[indexToDelete].start_time);
+            currentScenes.splice(indexToDelete, 1);
+            messageDiv.textContent = `Deleted marker at ${deletedTime}.`;
+            renderMarkers();
+        }
+
+        function displayResults(clipUrls) {
+            resultsContainer.innerHTML = '<h2>Split Clips</h2>';
+            if (clipUrls.length === 0) {
+                resultsContainer.innerHTML += '<p>No clips were generated.</p>';
+                return;
+            }
+            clipUrls.forEach(clipUrl => {
+                const clipItem = document.createElement('div');
+                clipItem.className = 'clip-item';
+                const fullUrl = `${API_URL}${clipUrl}`;
+                const filename = clipUrl.split('/').pop();
+
+                clipItem.innerHTML = `
+                    <video src="${fullUrl}" preload="metadata"></video>
+                    <div class="clip-info">${filename}</div>
+                    <div class="clip-actions"><a href="${fullUrl}" download>Download</a></div>
+                `;
+                resultsContainer.appendChild(clipItem);
+            });
+        }
+
+        function resetUI() {
+            analyzeBtn.style.display = 'none';
+            splitBtn.style.display = 'none';
+            videoContainer.style.display = 'none';
+            timeline.innerHTML = '';
+            resultsContainer.innerHTML = '';
+            currentScenes = [];
+            uploadedFilename = null;
+            fileInput.value = '';
+        }
+
+        function formatTime(time) {
+            if (isNaN(time)) return "00:00:00";
+            const date = new Date(0);
+            date.setSeconds(time);
+            return date.toISOString().substr(11, 8);
+        }
+
+        async function handleResponse(response) {
+            const data = await response.json();
+            if (!response.ok) {
+                const error = (data && data.details) || (data && data.error) || response.statusText;
+                throw new Error(error);
+            }
+            return data;
+        }
+
+        function handleError(error) {
+            messageDiv.textContent = `Error: ${error.message || error}`;
+            console.error('Error:', error);
+        }
+    </script>
+</body>
+</html>
